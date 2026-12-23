@@ -3,6 +3,7 @@ package-as: VectorMacros
 ignore:
   - tests
   - tools
+  - Screenshots
   - Media/Logo.png
   - index-stats.json
   - README.md

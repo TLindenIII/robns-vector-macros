@@ -5,6 +5,12 @@
 A local visual macro icon search and editor for World of Warcraft: Forever
 (interface 16001).
 
+## Screenshots
+
+![Vector Macros showing the results for a flaming skull and an example macro with a selected icon](Screenshots/flaming-skull-search.png)
+
+Describe the icon you have in mind and preview a matching texture while editing a macro.
+
 ## Installation
 
 Extract the release ZIP so that the `VectorMacros` folder is inside
