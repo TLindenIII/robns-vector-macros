@@ -2,7 +2,7 @@
 ## Title: Robn's Vector Macros
 ## Notes: Offline visual icon search and macro editor for World of Warcraft: Forever.
 ## Author: Robn
-## Version: 1.0.6
+## Version: 1.0.9
 ## X-License: MIT
 ## X-Curse-Project-ID: 1896559
 ## IconTexture: Interface\AddOns\VectorMacros\Media\Logo

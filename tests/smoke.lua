@@ -123,8 +123,11 @@ function methods:SetText(text) self.text = text; if self.OnTextChanged then self
 function methods:GetText() return self.text end
 function methods:SetSize(w, h) self.width, self.height = w, h end
 function methods:SetPoint(...) self.points[#self.points + 1] = { ... } end
+function methods:ClearAllPoints() self.points = {} end
 function methods:GetWidth() return self.width end
 function methods:GetHeight() return self.height end
+function methods:GetLeft() return self.left or 100 end
+function methods:GetTop() return self.top or 500 end
 function methods:GetEffectiveScale() return (self.scale or 1) * (self.parent and self.parent:GetEffectiveScale() or 1) end
 function methods:SetSnapToPixelGrid(value) self.pixelSnap = value end
 function methods:SetTexelSnappingBias(value) self.snapBias = value end
@@ -144,6 +147,29 @@ function methods:SetBackdropColor(...) self.backgroundColor = { ... } end
 function methods:SetBackdropBorderColor(...) self.borderColor = { ... } end
 function methods:SetColorTexture(...) self.textureColor = { ... } end
 function methods:SetFont(font, size) self.font, self.fontSize = font, size end
+function methods:GetFont() return self.font or "Fonts\\FRIZQT__.TTF", self.fontSize or 14 end
+function methods:GetLineHeight() return 14 end
+function methods:GetUnboundedStringWidth() return #self.text * 7 end
+function methods:CalculateScreenAreaFromCharacterSpan(index)
+    local row, column = 0, 0
+    local columns = math.max(1, math.floor(self.width / 7))
+    for i = 1, index - 1 do
+        if self.text:sub(i, i) == "\n" then
+            row, column = row + 1, 0
+        else
+            column = column + 1
+            if column >= columns then row, column = row + 1, 0 end
+        end
+    end
+    return { { left = 100 + column * 7, bottom = 200 - row * 14, width = 7, height = 14 } }
+end
+function methods:SetBlinkSpeed(speed) self.blinkSpeed = speed end
+function methods:SetAltArrowKeyMode(mode) self.altArrowMode = mode end
+function methods:SetHistoryLines(lines) self.historyLines = lines end
+function methods:EnableMouse(enabled) self.mouseEnabled = enabled end
+function methods:SetScrollChild(child) self.scrollChild = child end
+function methods:SetCursorPosition(position) self.cursorPosition = position end
+function methods:GetCursorPosition() return self.cursorPosition or 0 end
 function methods:SetTextColor(...) self.textColor = { ... } end
 function methods:SetGradient(...) self.gradient = { ... } end
 function methods:SetTexture(texture) self.texture = texture end
@@ -157,12 +183,12 @@ end
 function methods:GetVerticalScroll() return self.offset or 0 end
 function methods:GetVerticalScrollRange() return self.scrollRange or 500 end
 for _, name in ipairs({
-    "SetBackdrop", "SetJustifyH", "SetWordWrap",
+    "SetBackdrop", "SetJustifyH", "SetJustifyV", "SetWordWrap", "SetNonSpaceWrap",
     "SetAutoFocus", "SetMaxLetters", "EnableMouseWheel",
     "SetAllPoints", "SetTexCoord", "SetVertexColor", "RegisterForDrag",
-    "SetMultiLine", "SetFontObject", "SetTextInsets", "SetMaxBytes", "SetScrollChild",
-    "EnableMouse", "SetFrameLevel", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
-    "SetCursorPosition", "SetScale", "RegisterEvent",
+    "SetMultiLine", "SetFontObject", "SetTextInsets", "SetMaxBytes",
+    "SetFrameLevel", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
+    "SetScale", "RegisterEvent",
 }) do methods[name] = function() end end
 local failScrollFrame = false
 local outlineEvents
@@ -196,6 +222,25 @@ UISpecialFrames, StaticPopupDialogs, SlashCmdList = {}, {}, {}
 function StaticPopup_Show(key, _, _, action) StaticPopupDialogs[key].OnAccept(nil, action) end
 local now = 1
 function GetTime() return now end
+local mouseX, mouseY = 0, 0
+function GetCursorPosition() return mouseX, mouseY end
+local timers, after = {}, {}
+C_Timer = {
+    NewTicker = function(_, callback)
+        local timer = { callback = callback, Cancel = function(self) self.cancelled = true end }
+        timers[#timers + 1] = timer
+        return timer
+    end,
+    After = function(_, callback) after[#after + 1] = callback end,
+}
+local function flushAfter()
+    local pending = after; after = {}
+    for _, callback in ipairs(pending) do callback() end
+end
+local function advance(dt)
+    now = now + dt
+    for _, timer in ipairs(timers) do if not timer.cancelled then timer.callback() end end
+end
 function debugprofilestop() return os.clock() * 1000 end
 
 assert(loadfile("UI.lua"))("VectorMacros", VM)
@@ -268,6 +313,83 @@ assert(window.save.backgroundColor[2] == .36 and window.delete.label.textColor[1
 assertOutline(window.save, 1)
 assertOutline(window.name.holder, 1)
 assert(window.scroll.template == "UIPanelScrollFrameTemplate")
+assert(window.scroll.scrollChild == window.editorContent and window.body.parent == window.editorContent)
+assert(window.body.mouseEnabled and window.body.altArrowMode == false and window.body.historyLines == 0)
+local layer, caret, ruler
+for _, child in ipairs(window.scroll.parent.children) do
+    for _, region in ipairs(child.children) do
+        if region.kind == "Texture" and region.textureColor and region.textureColor[1] == .94 then
+            layer, caret = child, region
+        end
+        if child == layer and region.kind == "FontString" then ruler = region end
+    end
+end
+assert(layer and caret and not caret:IsShown() and window.body.blinkSpeed == .5)
+local originalBody = window.body:GetText()
+local multiline = "/cast One\n/cast Two\n/cast Three"
+window.body:SetText(multiline)
+window.body:SetCursorPosition(0)
+window.body:SetFocus()
+assert(caret:IsShown() and #timers > 0 and not window.body.OnUpdate)
+advance(.6)
+assert(not caret:IsShown())
+advance(.5)
+assert(caret:IsShown())
+-- The client can change its insertion position without delivering a cursor event.
+window.body:SetCursorPosition(#"/cast One\n/cast T")
+advance(.05)
+assert(caret:IsShown() and caret.points[1][4] == 53 and caret.points[1][5] == -18)
+window.body:SetCursorPosition(#"/cast One\n/cast Two\n/cast ")
+advance(.05)
+assert(caret.points[1][4] == 46 and caret.points[1][5] == -32)
+advance(.6)
+assert(not caret:IsShown())
+assert(ruler)
+ruler.CalculateScreenAreaFromCharacterSpan = false
+window.body:SetCursorPosition(#"/cast One\n/cast Two")
+advance(.05)
+assert(caret.points[1][4] == 67 and caret.points[1][5] == -18)
+ruler.CalculateScreenAreaFromCharacterSpan = nil
+local scrollHeight = window.scroll:GetHeight()
+window.scroll:SetHeight(27)
+window.body:SetCursorPosition(#"/cast One\n/cast Two\n/cast ")
+advance(.05)
+assert(window.scroll:GetVerticalScroll() == 19 and caret.points[1][5] == -13)
+window.scroll:SetHeight(scrollHeight)
+window.scroll:SetVerticalScroll(0)
+advance(.6)
+assert(not caret:IsShown())
+window.body:SetText(multiline .. "!")
+advance(.05)
+assert(caret:IsShown())
+local function click(x, y)
+    local scale = window.scroll:GetEffectiveScale()
+    mouseX = (window.scroll:GetLeft() + x) * scale
+    mouseY = (window.scroll:GetTop() - y) * scale
+    window.body:OnMouseDown("LeftButton")
+    window.body:OnMouseUp("LeftButton")
+end
+click(25, 25) -- Third character of the second line, without using Right Arrow.
+assert(window.body:GetCursorPosition() == #"/cast One\n/ca")
+assert(caret.points[1][4] == 25 and caret.points[1][5] == -18)
+window.body:OnKeyDown("DOWN")
+window.body:OnArrowPressed("DOWN")
+flushAfter()
+assert(window.body:GetCursorPosition() == #"/cast One\n/cast Two\n/ca")
+assert(caret.points[1][4] == 25 and caret.points[1][5] == -32)
+window.body:OnArrowPressed("UP")
+flushAfter()
+assert(window.body:GetCursorPosition() == #"/cast One\n/ca")
+window.body:OnKeyDown("UP")
+flushAfter()
+assert(window.body:GetCursorPosition() == #"/ca")
+click(50, 39)
+assert(window.body:GetCursorPosition() == #"/cast One\n/cast Two\n/cast T")
+window.body:ClearFocus()
+advance(.05)
+assert(not caret:IsShown() and timers[#timers].cancelled)
+window.body:SetText(originalBody)
+window.body:SetCursorPosition(0)
 window.search:SetFocus()
 assert(window.search.holder.outline.left.textureColor[1] == .94)
 window.search:ClearFocus()

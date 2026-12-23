@@ -528,6 +528,267 @@ local function createMacroPanel(root)
     end)
 end
 
+local function attachEditorCaret(root, box)
+    local body, scroll = root.body, root.scroll
+    -- Render above the viewport so changes to the caret are independent of
+    -- the scroll child's cached rendering and editbox script handlers.
+    local layer = CreateFrame("Frame", nil, box)
+    layer:SetAllPoints(scroll)
+    layer:SetFrameLevel(box:GetFrameLevel() + 4)
+    layer:EnableMouse(false)
+
+    local caret = layer:CreateTexture(nil, "OVERLAY")
+    caret:SetColorTexture(unpack(colors.gold))
+    caret:SetSize(2, 14)
+    caret:Hide()
+
+    local ruler = layer:CreateFontString(nil, "ARTWORK")
+    ruler:SetFontObject(GameFontHighlight)
+    ruler:SetPoint("TOPLEFT", 4, -4)
+    ruler:SetWidth(body:GetWidth() - 8)
+    ruler:SetJustifyH("LEFT")
+    ruler:SetJustifyV("TOP")
+    ruler:SetWordWrap(true)
+    ruler:SetNonSpaceWrap(true)
+    ruler:SetAlpha(0)
+
+    local function characterArea(index)
+        if not ruler.CalculateScreenAreaFromCharacterSpan then return end
+        local ok, areas = pcall(ruler.CalculateScreenAreaFromCharacterSpan, ruler, index, index)
+        return ok and areas and areas[1] or nil
+    end
+
+    local function textWidth(text)
+        ruler:SetText((text:gsub("|", "||")))
+        return ruler:GetUnboundedStringWidth() or 0
+    end
+
+    -- If the client omits or delays cursor events, locate the current byte
+    -- offset using the same font and wrapping width as the actual editbox.
+    local function measurePosition(text, position)
+        local prefix = text:sub(1, position)
+        local before = prefix:gsub("|", "||")
+        local after = text:sub(position + 1):gsub("|", "||")
+        ruler:SetText(".")
+        local origin = characterArea(1)
+        local _, fontHeight = ruler:GetFont()
+        local lineHeight = (ruler.GetLineHeight and ruler:GetLineHeight()) or fontHeight or 14
+        lineHeight = math.max(12, lineHeight, fontHeight or 0)
+        ruler:SetText(before .. "." .. after)
+        local marker = characterArea(#before + 1)
+        local _, hardLines = prefix:gsub("\n", "")
+        if origin and marker then
+            local left = 4 + marker.left - origin.left
+            local top = 4 + origin.bottom - marker.bottom
+            if left >= 0 and left <= body:GetWidth() and top + 3 >= 4 + hardLines * lineHeight * .7 then
+                return left, top, lineHeight
+            end
+        end
+
+        -- Keep explicit line breaks and word wrapping usable on clients
+        -- that cannot return FontString character areas.
+        local line, row = "", 0
+        local available = body:GetWidth() - 8
+        for character in prefix:gmatch(".[\128-\191]*") do
+            if character == "\n" then
+                line, row = "", row + 1
+            else
+                local nextLine = line .. character
+                if line ~= "" and textWidth(nextLine) > available then
+                    local space = line:match("^.*() ")
+                    nextLine = space and line:sub(space + 1) .. character or character
+                    row = row + 1
+                end
+                line = nextLine
+            end
+        end
+        return 4 + textWidth(line), 4 + row * lineHeight, lineHeight
+    end
+
+    local layoutText, boundaries, positions
+    local function layout(text)
+        if layoutText == text then return end
+        layoutText, boundaries, positions = text, { 0 }, {}
+        local offset = 0
+        for character in text:gmatch(".[\128-\191]*") do
+            offset = offset + #character
+            boundaries[#boundaries + 1] = offset
+        end
+    end
+
+    local function positionAt(text, offset)
+        layout(text)
+        local position = positions[offset]
+        if not position then
+            local left, top, height = measurePosition(text, offset)
+            position = { left = left, top = top, height = height }
+            positions[offset] = position
+        end
+        return position
+    end
+
+    local function positionAtPoint(text, x, y)
+        layout(text)
+        local best, bestY, bestX = 0, math.huge, math.huge
+        local last = positionAt(text, #text)
+        if y >= last.top + last.height then return #text end
+        for _, offset in ipairs(boundaries) do
+            local position = positionAt(text, offset)
+            local dy = math.abs(position.top + position.height / 2 - y)
+            local dx = math.abs(position.left - x)
+            if dy < bestY - .1 or (math.abs(dy - bestY) <= .1 and dx < bestX) then
+                best, bestY, bestX = offset, dy, dx
+            end
+        end
+        return best
+    end
+
+    local lastText, lastPosition, lastScroll, lastChange
+    local preferredX, lastVertical, verticalText
+    local ticker
+    local function updateCaret(force)
+        if not body:HasFocus() then caret:Hide(); return end
+        local text = body:GetText()
+        local offset = math.max(0, math.min(#text, body:GetCursorPosition()))
+        local position = positionAt(text, offset)
+        local moved = force or lastText ~= text or lastPosition ~= offset
+        if moved then
+            lastChange = GetTime()
+            local offset = scroll:GetVerticalScroll()
+            if position.top < offset then
+                scroll:SetVerticalScroll(position.top)
+            elseif position.top + position.height > offset + scroll:GetHeight() then
+                scroll:SetVerticalScroll(math.min(scroll:GetVerticalScrollRange(), position.top + position.height - scroll:GetHeight()))
+            end
+        end
+        lastText, lastPosition = text, offset
+        local scrollOffset = scroll:GetVerticalScroll()
+        local visibleTop = math.max(0, position.top - scrollOffset)
+        local visibleBottom = math.min(scroll:GetHeight(), position.top + position.height - scrollOffset)
+        if moved or scrollOffset ~= lastScroll then
+            caret:ClearAllPoints()
+            caret:SetPoint("TOPLEFT", layer, "TOPLEFT", position.left, -visibleTop)
+            caret:SetHeight(math.max(1, visibleBottom - visibleTop))
+            lastScroll = scrollOffset
+        end
+        caret:SetShown(visibleBottom > visibleTop and (GetTime() - (lastChange or GetTime())) % 1 < .5)
+    end
+
+    local function hideCaret()
+        if ticker then ticker:Cancel(); ticker = nil end
+        layer:SetScript("OnUpdate", nil)
+        lastPosition, lastVertical = nil, nil
+        caret:Hide()
+    end
+
+    local function startCaret()
+        updateCaret(true)
+        if not ticker then
+            if C_Timer and C_Timer.NewTicker then
+                ticker = C_Timer.NewTicker(.05, function() updateCaret() end)
+            else
+                layer:SetScript("OnUpdate", function() updateCaret() end)
+            end
+        end
+    end
+
+    local function place(offset, vertical)
+        if not body:HasFocus() then body:SetFocus() end
+        if not vertical then lastVertical = nil end
+        body:SetCursorPosition(offset)
+        startCaret()
+    end
+
+    local function moveVertical(key, text, offset)
+        local current = positionAt(text, offset)
+        if lastVertical ~= offset or verticalText ~= text then preferredX = current.left end
+        local direction = key == "UP" and -1 or 1
+        local best, bestY, bestX = nil, math.huge, math.huge
+        for _, candidate in ipairs(boundaries) do
+            local position = positionAt(text, candidate)
+            local dy = (position.top - current.top) * direction
+            local dx = math.abs(position.left - preferredX)
+            if dy > current.height * .4 and (dy < bestY - .1 or (math.abs(dy - bestY) <= .1 and dx < bestX)) then
+                best, bestY, bestX = candidate, dy, dx
+            end
+        end
+        if best then
+            lastVertical, verticalText = best, text
+            place(best, true)
+        end
+    end
+
+    -- Both native key scripts can fire for the same arrow. Handle the
+    -- request once after the client's own cursor processing has finished.
+    local pendingArrow
+    local function queueArrow(self, key)
+        if key ~= "UP" and key ~= "DOWN" then return end
+        if (IsShiftKeyDown and IsShiftKeyDown()) or (IsControlKeyDown and IsControlKeyDown())
+            or (IsAltKeyDown and IsAltKeyDown()) then return end
+        if pendingArrow then return end
+        local text = self:GetText()
+        local offset = self:GetCursorPosition()
+        if lastText == text and lastPosition and lastPosition ~= offset then
+            local previous, current = positionAt(text, lastPosition), positionAt(text, offset)
+            local direction = key == "UP" and -1 or 1
+            if (current.top - previous.top) * direction > previous.height * .4 then offset = lastPosition end
+        end
+        local request = {}
+        pendingArrow = request
+        local function finishArrow()
+            if pendingArrow ~= request then return end
+            pendingArrow = nil
+            if self:HasFocus() and self:GetText() == text then moveVertical(key, text, offset) end
+        end
+        if C_Timer and C_Timer.After then C_Timer.After(0, finishArrow) else finishArrow() end
+    end
+
+    local function mousePosition()
+        local x, y = GetCursorPosition()
+        local scale = scroll:GetEffectiveScale()
+        return x / scale - scroll:GetLeft(), scroll:GetTop() - y / scale
+    end
+
+    local function clickAt(x, y)
+        if x < 0 or y < 0 or x > scroll:GetWidth() or y > scroll:GetHeight() then return end
+        local offset = positionAtPoint(body:GetText(), x, y + scroll:GetVerticalScroll())
+        place(offset)
+    end
+
+    local pressX, pressY
+    body:SetScript("OnMouseDown", function(_, button)
+        if button == "LeftButton" then pressX, pressY = mousePosition() end
+    end)
+    body:SetScript("OnMouseUp", function(_, button)
+        if button ~= "LeftButton" or not pressX then return end
+        local x, y = mousePosition()
+        local dragged = math.abs(x - pressX) > 4 or math.abs(y - pressY) > 4
+        pressX, pressY = nil, nil
+        if not dragged and not (IsShiftKeyDown and IsShiftKeyDown()) then clickAt(x, y) end
+    end)
+    box:EnableMouse(true)
+    box:SetScript("OnMouseDown", function(_, button)
+        if button == "LeftButton" then clickAt(mousePosition()) end
+    end)
+    root.editorContent:EnableMouse(true)
+    root.editorContent:SetScript("OnMouseDown", function(_, button)
+        if button == "LeftButton" then clickAt(mousePosition()) end
+    end)
+    layer:SetScript("OnHide", hideCaret)
+    body:SetScript("OnEditFocusGained", function()
+        enterHover(box)
+        startCaret()
+    end)
+    body:SetScript("OnEditFocusLost", function()
+        leaveHover(box)
+        pendingArrow = nil
+        hideCaret()
+    end)
+    body:SetScript("OnHide", hideCaret)
+    body:SetScript("OnArrowPressed", queueArrow)
+    body:SetScript("OnKeyDown", queueArrow)
+end
+
 local function createEditor(root)
     local region = panel(root, EDITOR_X, EDITOR_WIDTH)
     local contentWidth = EDITOR_WIDTH - 2 * PANEL_PADDING
@@ -558,30 +819,29 @@ local function createEditor(root)
     root.scroll = CreateFrame("ScrollFrame", nil, box, "UIPanelScrollFrameTemplate")
     root.scroll:SetPoint("TOPLEFT", 3, -5)
     root.scroll:SetPoint("BOTTOMRIGHT", -27, 5)
-    root.body = CreateFrame("EditBox", nil, root.scroll)
+    -- A real scroll child supplies the full clickable area. Multiline
+    -- editboxes otherwise manage their own height and may only hit-test
+    -- the first line even though subsequent text is visible.
+    root.editorContent = CreateFrame("Frame", nil, root.scroll)
+    root.editorContent:SetSize(contentWidth - 36, 248)
+    root.scroll:SetScrollChild(root.editorContent)
+    root.body = CreateFrame("EditBox", nil, root.editorContent)
     root.body:SetMultiLine(true)
     root.body:SetAutoFocus(false)
+    root.body:EnableMouse(true)
+    root.body:SetAltArrowKeyMode(false)
+    root.body:SetHistoryLines(0)
     root.body:SetFontObject(GameFontHighlight)
+    root.body:SetBlinkSpeed(.5)
     color(root.body, colors.white)
     root.body:SetTextInsets(4, 4, 4, 4)
     root.body:SetWidth(contentWidth - 36)
     root.body:SetHeight(248)
+    root.body:SetPoint("TOPLEFT", root.editorContent, "TOPLEFT", 0, 0)
+    root.body:SetPoint("BOTTOMRIGHT", root.editorContent, "BOTTOMRIGHT", 0, 0)
     root.body:SetMaxBytes(VM.MacroLength())
-    root.scroll:SetScrollChild(root.body)
-    box:EnableMouse(true)
-    box:SetScript("OnMouseDown", function() root.body:SetFocus() end)
+    attachEditorCaret(root, box)
     root.body:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    root.body:SetScript("OnEditFocusGained", function() enterHover(box) end)
-    root.body:SetScript("OnEditFocusLost", function() leaveHover(box) end)
-    root.body:SetScript("OnCursorChanged", function(_, _, y, _, height)
-        local offset = root.scroll:GetVerticalScroll()
-        local top = -y
-        if top < offset then
-            root.scroll:SetVerticalScroll(math.max(0, top))
-        elseif top + height > offset + root.scroll:GetHeight() then
-            root.scroll:SetVerticalScroll(math.min(root.scroll:GetVerticalScrollRange(), top + height - root.scroll:GetHeight()))
-        end
-    end)
     root.counter = label(region, "", 15, -429, 11, colors.muted)
     root.counter:SetJustifyH("LEFT")
     root.save = button(region, "Create macro", contentWidth, 28, PANEL_PADDING, FOOTER_Y + 32, save)
@@ -595,7 +855,8 @@ local function createEditor(root)
     root.body:SetScript("OnTextChanged", function(self)
         local text = self:GetText()
         local _, newlines = text:gsub("\n", "")
-        self:SetHeight(math.max(248, (newlines + math.ceil(#text / 28) + 1) * 17))
+        root.editorContent:SetHeight(math.max(248, (newlines + math.ceil(#text / 28) + 1) * 17))
+        if root.scroll.UpdateScrollChildRect then root.scroll:UpdateScrollChildRect() end
         updateEditor()
     end)
 end
