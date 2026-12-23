@@ -7,9 +7,9 @@ A local visual macro icon search and editor for World of Warcraft: Forever
 
 ## Screenshots
 
-![Vector Macros showing the results for a flaming skull and an example macro with a selected icon](Screenshots/flaming-skull-search.png)
+![Vector Macros editing a Shadowforge Flame Keeper targeting macro with a lit torch icon selected from a torch search](Screenshots/torch-macro.png)
 
-Describe the icon you have in mind and preview a matching texture while editing a macro.
+Search for a torch and choose a matching icon for your Shadowforge Flame Keeper targeting macro.
 
 ## Installation
 
