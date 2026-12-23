@@ -1,0 +1,14 @@
+{
+  "build": "WOW-71542patch1.60.1_Retail",
+  "model": "OpenAI CLIP ViT-B/32",
+  "model_sha256": "40d365715913c9da98579312b702a82c18be219cc2a73407c4526f58eba950af",
+  "candidate_count": 30510,
+  "embedded_icons": 30454,
+  "skipped": {
+    "Encrypted": 56
+  },
+  "query_terms": 12137,
+  "dimensions": 96,
+  "retained_variance": 0.8611264824867249,
+  "index_bytes": 5363101
+}

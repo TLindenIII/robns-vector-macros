@@ -1,0 +1,13 @@
+package-as: VectorMacros
+
+ignore:
+  - tests
+  - tools
+  - Media/Logo.png
+  - index-stats.json
+  - README.md
+  - CHANGELOG.md
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
